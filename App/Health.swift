@@ -5,12 +5,12 @@ struct HealthReader {
     private let steps = HKQuantityType(.stepCount)
     private let mass = HKQuantityType(.bodyMass)
 
-    func read(count: Int, zone: TimeZone, authorize: Bool = true) async throws -> Report {
+    func read(count: Int, zone: TimeZone, endingOn: Date? = nil, authorize: Bool = true) async throws -> Report {
         guard HKHealthStore.isHealthDataAvailable() else { throw CocoaError(.featureUnsupported) }
         if authorize { try await store.requestAuthorization(toShare: [], read: [steps, mass]) }
         let captured = Int64(Date().timeIntervalSince1970 * 1000)
         var days = [Day]()
-        for (date, window) in Report.windows(now: Date(), zone: zone, count: count) {
+        for (date, window) in Report.windows(endingOn: endingOn ?? Date(), zone: zone, count: count) {
             let total = try await value(steps, window, .cumulativeSum, .count())
             let pounds = try await value(mass, window, .discreteAverage, .pound())
             if total != nil || pounds != nil {

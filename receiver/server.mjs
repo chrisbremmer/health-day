@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
+import { configuration, validateZone } from './config.mjs'
 import { pathToFileURL } from 'node:url'
 
 function valid(day) {
@@ -19,8 +20,7 @@ export function receiver(file, token, zone, readToken) {
     throw Error('Use an independent random READ_TOKEN')
   const reader = readToken && Buffer.from('Bearer ' + readToken)
   if (!/^[a-f0-9]{64}$/.test(token ?? '')) throw Error('Set a random 64-character lowercase hex TOKEN')
-  if (!zone) throw Error('Set DAY_ZONE to an IANA time zone')
-  new Intl.DateTimeFormat('en', { timeZone: zone })
+  validateZone(zone)
   const expected = Buffer.from('Bearer ' + token)
   const db = new DatabaseSync(file)
   db.exec(`CREATE TABLE IF NOT EXISTS days (
@@ -33,7 +33,9 @@ export function receiver(file, token, zone, readToken) {
   const save = db.prepare(`INSERT INTO days VALUES (?, ?, ?, ?)
     ON CONFLICT(zone,date) DO UPDATE SET
     steps=coalesce(excluded.steps,days.steps),
-    weight_lb=coalesce(excluded.weight_lb,days.weight_lb)`)
+    weight_lb=coalesce(excluded.weight_lb,days.weight_lb)
+    WHERE (excluded.steps IS NOT NULL AND excluded.steps IS NOT days.steps)
+       OR (excluded.weight_lb IS NOT NULL AND excluded.weight_lb IS NOT days.weight_lb)`)
 
   const server = createServer({requestTimeout: 15000}, async (req,res) => {
     function finish(status) {
@@ -53,7 +55,7 @@ export function receiver(file, token, zone, readToken) {
     }
     if (req.method !== 'POST') return finish(404)
     if (auth.length !== expected.length || !timingSafeEqual(auth,expected)) return finish(401)
-    if (req.headers['content-type'] !== 'application/json') return finish(415)
+    if (req.headers['content-type']?.split(';',1)[0].trim().toLowerCase() !== 'application/json') return finish(415)
     const stamp = req.headers['x-captured-at']
     const captured = stamp === undefined ? undefined : Number(stamp)
     if (stamp !== undefined && (!/^\d{13}$/.test(stamp) || captured > Date.now()+300000)) return finish(422)
@@ -79,7 +81,8 @@ export function receiver(file, token, zone, readToken) {
         db.exec('ROLLBACK')
         return finish(409)
       }
-      if (captured !== undefined) advance.run(zone,captured)
+      // A newer capture still closes the replay window when all measurements match.
+      if (captured !== undefined && captured !== previous) advance.run(zone,captured)
       for (const day of body.days) save.run(zone, day.date, day.steps ?? null, day.weight_lb ?? null)
       db.exec('COMMIT')
     } catch {
@@ -94,5 +97,6 @@ export function receiver(file, token, zone, readToken) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.umask(0o077)
-  receiver('health.sqlite', process.env.TOKEN, process.env.DAY_ZONE, process.env.READ_TOKEN).listen(8787, '127.0.0.1')
+  const {file, token, zone, readToken} = configuration(process.env)
+  receiver(file, token, zone, readToken).listen(8787, '127.0.0.1')
 }

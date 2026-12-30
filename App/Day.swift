@@ -20,7 +20,7 @@ struct Report: Encodable {
             .joined(separator: "\r\n") + "\r\n"
     }
 
-    static func windows(now: Date, zone: TimeZone, count: Int) -> [(String, DateInterval)] {
+    static func windows(endingOn end: Date, zone: TimeZone, count: Int) -> [(String, DateInterval)] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let formatter = DateFormatter()
@@ -28,8 +28,9 @@ struct Report: Encodable {
         formatter.calendar = calendar
         formatter.timeZone = zone
         formatter.dateFormat = "yyyy-MM-dd"
+        let anchor = calendar.startOfDay(for: end)
         return (0..<count).compactMap { offset in
-            guard let date = calendar.date(byAdding: .day, value: -offset, to: now),
+            guard let date = calendar.date(byAdding: .day, value: -offset, to: anchor),
                   let interval = calendar.dateInterval(of: .day, for: date) else { return nil }
             return (formatter.string(from: interval.start), interval)
         }
