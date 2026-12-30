@@ -14,7 +14,10 @@ function valid(day) {
     (weight === undefined || (Number.isFinite(weight) && weight > 0))
 }
 
-export function receiver(file, token, zone) {
+export function receiver(file, token, zone, readToken) {
+  if (readToken !== undefined && (!/^[a-f0-9]{64}$/.test(readToken) || readToken === token))
+    throw Error('Use an independent random READ_TOKEN')
+  const reader = readToken && Buffer.from('Bearer ' + readToken)
   if (!/^[a-f0-9]{64}$/.test(token ?? '')) throw Error('Set a random 64-character lowercase hex TOKEN')
   if (!zone) throw Error('Set DAY_ZONE to an IANA time zone')
   new Intl.DateTimeFormat('en', { timeZone: zone })
@@ -23,6 +26,10 @@ export function receiver(file, token, zone) {
   db.exec(`CREATE TABLE IF NOT EXISTS days (
     zone TEXT NOT NULL, date TEXT NOT NULL, steps INTEGER, weight_lb REAL,
     PRIMARY KEY(zone,date)) STRICT`)
+  db.exec('CREATE TABLE IF NOT EXISTS sync_clock (zone TEXT PRIMARY KEY, captured INTEGER NOT NULL) STRICT')
+  const clock = db.prepare('SELECT captured FROM sync_clock WHERE zone=?')
+  const advance = db.prepare('INSERT OR REPLACE INTO sync_clock VALUES (?,?)')
+  const recent = db.prepare('SELECT date,steps,weight_lb FROM days WHERE zone=? ORDER BY date DESC LIMIT 14')
   const save = db.prepare(`INSERT INTO days VALUES (?, ?, ?, ?)
     ON CONFLICT(zone,date) DO UPDATE SET
     steps=coalesce(excluded.steps,days.steps),
@@ -33,10 +40,23 @@ export function receiver(file, token, zone) {
       res.writeHead(status, {'Cache-Control':'no-store', Connection:'close'})
       res.end()
     }
-    if (req.url !== '/v1/days' || req.method !== 'POST') return finish(404)
     const auth = Buffer.from(req.headers.authorization ?? '')
+    if (req.url !== '/v1/days') return finish(404)
+    if (req.method === 'GET' && reader) {
+      if (auth.length !== reader.length || !timingSafeEqual(auth,reader)) return finish(401)
+      try {
+        const days = recent.all(zone).map(row => Object.fromEntries(
+          Object.entries(row).filter(([,value]) => value !== null)))
+        res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'private, no-store',Connection:'close'})
+        return res.end(JSON.stringify({zone,days}))
+      } catch { return finish(500) }
+    }
+    if (req.method !== 'POST') return finish(404)
     if (auth.length !== expected.length || !timingSafeEqual(auth,expected)) return finish(401)
     if (req.headers['content-type'] !== 'application/json') return finish(415)
+    const stamp = req.headers['x-captured-at']
+    const captured = stamp === undefined ? undefined : Number(stamp)
+    if (stamp !== undefined && (!/^\d{13}$/.test(stamp) || captured > Date.now()+300000)) return finish(422)
     let body
     try {
       const chunks = []
@@ -54,6 +74,12 @@ export function receiver(file, token, zone) {
       return finish(422)
     try {
       db.exec('BEGIN IMMEDIATE')
+      const previous = clock.get(zone)?.captured
+      if (previous !== undefined && (captured === undefined || captured < previous)) {
+        db.exec('ROLLBACK')
+        return finish(409)
+      }
+      if (captured !== undefined) advance.run(zone,captured)
       for (const day of body.days) save.run(zone, day.date, day.steps ?? null, day.weight_lb ?? null)
       db.exec('COMMIT')
     } catch {
@@ -68,5 +94,5 @@ export function receiver(file, token, zone) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.umask(0o077)
-  receiver('health.sqlite', process.env.TOKEN, process.env.DAY_ZONE).listen(8787, '127.0.0.1')
+  receiver('health.sqlite', process.env.TOKEN, process.env.DAY_ZONE, process.env.READ_TOKEN).listen(8787, '127.0.0.1')
 }

@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 @main
 struct HealthDay: App {
+    @UIApplicationDelegateAdaptor(Launch.self) var launch
     var body: some Scene { WindowGroup { Dashboard() } }
 }
 
@@ -18,6 +19,8 @@ struct CSV: FileDocument {
 
 struct Dashboard: View {
     @Environment(\.scenePhase) private var phase
+    @ObservedObject private var sync = Sync.shared
+    @State private var automatic = false
     @State private var count = 7
     @AppStorage("dayZone") private var zone = TimeZone.current.identifier
     @State private var report: Report?
@@ -35,7 +38,7 @@ struct Dashboard: View {
                 Section {
                     Label("Steps and average weight", systemImage: "figure.walk")
                         .font(.headline).foregroundStyle(.teal)
-                    Text("Read only. Your daily totals stay here until you export or send them.")
+                    Text("Read only. Export a CSV or choose a server for manual or automatic uploads.")
                         .foregroundStyle(.secondary)
                     Picker("Days including today", selection: $count) {
                         ForEach([1, 7, 14, 30], id: \.self) { Text(String($0)) }
@@ -48,6 +51,20 @@ struct Dashboard: View {
                     }
                     if busy { ProgressView() }
                     if !status.isEmpty { Text(status).font(.callout) }
+                }
+                if sync.enabled || !sync.message.isEmpty {
+                    Section("Automatic sync") {
+                        if sync.enabled {
+                            Text(sync.destination)
+                            if let last = sync.last { Text("Last upload " + last.formatted()) }
+                            else { Text("No confirmed uploads") }
+                            if sync.running { ProgressView() }
+                            Button("Sync now") { sync.request() }.disabled(sync.running)
+                            Button("Stop and forget server", role: .destructive) { sync.stop() }
+                        }
+                        if !sync.deliveryWarning.isEmpty { Text(sync.deliveryWarning) }
+                        Text(sync.message)
+                    }
                 }
                 if let report {
                     Section {
@@ -67,23 +84,25 @@ struct Dashboard: View {
                     }
                     Section {
                         Button("Save CSV…", systemImage: "square.and.arrow.up") { exporting = true }
-                        Toggle("Send to my server", isOn: $online)
+                        if !sync.enabled { Toggle("Send to my server", isOn: $online) }
                         if online {
                             TextField("https://example.org", text: $origin)
                                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                             SecureField("Upload token", text: $token)
-                            Button("Review upload…") { confirming = true }
-                                .disabled(Report.endpoint(origin) == nil ||
-                                          token.count != 64 || !token.allSatisfy { "abcdef0123456789".contains($0) })
+                            Button("Review upload…") { automatic = false; confirming = true }
+                                .disabled(!validDestination)
+                            Button("Set up automatic sync…") { automatic = true; confirming = true }
+                                .disabled(!validDestination)
                         }
                     } footer: {
-                        Text(online ? "Enter an HTTPS origin and 64 lowercase hex characters. Credentials are kept in memory only." : "CSV files are unencrypted. Choose a private location.")
+                        Text(online ? "Enter an HTTPS origin and 64 lowercase hex characters. Only automatic sync saves credentials to this device." : "CSV files are unencrypted. Choose a private location.")
                     }
                 }
             }
             .disabled(busy)
             .navigationTitle("Health Day")
             .toolbar { Button("Clear") { clear() }.disabled(busy) }
+            .onChange(of: phase, initial: true) { if phase == .active { sync.request() } }
             .onChange(of: count) { clear() }
             .onChange(of: zone) { clear() }
             .onChange(of: online) { if !online { token = ""; origin = "" } }
@@ -91,12 +110,21 @@ struct Dashboard: View {
                           contentType: .commaSeparatedText, defaultFilename: "daily-summary.csv") {
                 status = (try? $0.get()) == nil ? "No file saved." : "CSV saved."
             }
-            .alert("Send \(report?.days.count ?? 0) days to \(origin)?", isPresented: $confirming) {
+            .alert(automatic ? "Enable automatic sync?" : "Send \(report?.days.count ?? 0) days to \(origin)?", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
-                Button("Send") { send() }
-            } message: { Text("The server will receive dates, time zone, visible steps and weight, and your token. Only use a server you trust.") }
+                Button(automatic ? "Enable" : "Send") {
+                    if automatic, let report {
+                        sync.enable(origin: origin, token: token, zone: report.zone)
+                        online = false
+                    } else { send() }
+                }
+            } message: { Text(automatic ? "Upload 14 days of steps and average weight to \(origin) in \(zone) on Health updates and app open. The token stays in this iPhone’s Keychain. Clear only clears the preview. Use Stop to end sync." : "The server will receive dates, time zone, visible steps and weight, and your token. Only use a server you trust.") }
         }
         .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+    }
+
+    private var validDestination: Bool {
+        Report.endpoint(origin) != nil && token.count == 64 && token.allSatisfy { "abcdef0123456789".contains($0) }
     }
 
     private func clear() {

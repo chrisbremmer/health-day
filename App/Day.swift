@@ -9,9 +9,11 @@ struct Day: Codable, Identifiable {
     var weightText: String { weight_lb.map { String($0) } ?? "" }
 }
 
-struct Report: Codable {
+struct Report: Encodable {
     let zone: String
     let days: [Day]
+    var captured: Int64? = nil
+    enum CodingKeys: String, CodingKey { case zone, days }
 
     var csv: String {
         (["date,steps,weight_lb"] + days.map { [$0.date, $0.stepText, $0.weightText].joined(separator: ",") })
