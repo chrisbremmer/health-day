@@ -1,0 +1,23 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  receiver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test receiver/server.test.mjs
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: swiftc App/Day.swift Tests/main.swift -o "$RUNNER_TEMP/check" && "$RUNNER_TEMP/check"
+      - run: SWIFT_CHECK="$RUNNER_TEMP/check" node --test receiver/server.test.mjs
+      - run: xcodebuild -scheme HealthDay -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
